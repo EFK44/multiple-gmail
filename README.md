@@ -29,8 +29,11 @@ connected accounts. Every tool takes an `account` argument, and searching can ru
 | `get_thread`, `get_message` | Read a conversation or a message (plain text by default) |
 | `list_drafts` | Lists drafts; one account or `"all"` |
 | `create_draft` | Creates a draft or a reply draft, with optional file attachments. It never sends |
-| `send_message` | Sends a new message (with optional attachments), a reply, or an existing draft |
-| `reply` | Sends a reply in a thread, with optional attachments |
+| `send_message` | Sends a new message (with optional attachments), a reply, or an existing draft. Pass `sendAt` (ISO 8601 with timezone) to schedule sending for later |
+| `reply` | Sends a reply in a thread, with optional attachments. Pass `sendAt` (ISO 8601 with timezone) to schedule sending for later |
+| `list_scheduled_messages` | Lists scheduled emails (pending, sent, failed or cancelled); one account or `"all"` |
+| `reschedule_message` | Changes the send time of a pending or failed scheduled email |
+| `cancel_scheduled_message` | Cancels a pending scheduled email so it will not be sent (never deletes anything in Gmail) |
 | `list_labels` | Lists labels; one account or `"all"` |
 | `label_thread`, `unlabel_thread` | Adds or removes labels on a thread |
 
@@ -46,7 +49,7 @@ The tools follow the same names and parameters as Claude's official Gmail connec
   labeling. Google also requires it for changing labels on a thread. The permission to delete mail permanently
   (`https://mail.google.com/`) is never requested.
 - **Everything stays local.** The local server listens on `127.0.0.1` only, requires a secret key, and checks the
-  `Host` and `Origin` headers. Tokens and your OAuth client are encrypted with AES-256-GCM. The encryption key is
+  `Host` and `Origin` headers. Tokens, your OAuth client and queued scheduled messages (including their attachments) are encrypted with AES-256-GCM. The encryption key is
   protected by DPAPI for your user account on Windows, kept in your login Keychain on macOS, and kept in the Secret
   Service keyring (GNOME Keyring, KWallet) on Linux when `secret-tool` is installed. Without `secret-tool` it is a file
   in the data folder that only your user can read, and multiple-gmail prints a warning once.
@@ -203,6 +206,10 @@ multiple-gmail accounts add --name "Work"
 multiple-gmail accounts reconnect work
 multiple-gmail accounts rename work "Shop"
 multiple-gmail accounts remove "Shop"
+multiple-gmail scheduled list
+multiple-gmail scheduled cancel <id>
+multiple-gmail scheduled run
+multiple-gmail autostart on
 ```
 
 On Windows the program is `multiple-gmail.exe`. Unless its folder is on your `PATH`, give the full path, for example:
@@ -228,6 +235,8 @@ The last wizard step does most of this with a button. By hand:
   `--stdio`, for example `{"command": "C:\\Users\\<you>\\Apps\\multiple-gmail.exe", "args": ["--stdio"]}` on Windows
   (backslashes doubled in JSON) or `{"command": "/home/<you>/.local/bin/multiple-gmail", "args": ["--stdio"]}` on Linux
   (on macOS, for example `/Applications/multiple-gmail.app/Contents/MacOS/multiple-gmail`).
+- **Antigravity:** the wizard can add the server to `~/.gemini/config/mcp_config.json` (with a backup) using the same
+  `mcpServers` format as Gemini CLI.
 - **Other apps (Cursor, VS Code, LM Studio, and so on):** use the HTTP address `http://127.0.0.1:47110/mcp` and the
   header `Authorization: Bearer <your local key>`. The wizard shows ready-to-copy JSON with your key. The HTTP server
   runs while the exe is running.

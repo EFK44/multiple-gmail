@@ -32,3 +32,11 @@ export function tokenPath(id: string): string {
 export function configPath(): string {
   return join(dataDir(), 'config.json');
 }
+
+export function scheduledDir(): string {
+  return join(dataDir(), 'scheduled');
+}
+
+export function scheduledJobPath(id: string): string {
+  return join(scheduledDir(), `${id}.enc`);
+}

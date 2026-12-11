@@ -6,7 +6,7 @@ import { friendly, getAccountStatus, setAccountStatus, toToolError } from '../..
 import type { MessageFormat } from '../../gmail/shape.js';
 import { resolveAccounts, type ResolvedAccount } from '../accountArg.js';
 
-export type Deps = { getGmail: typeof getGmail; loadConfig: typeof loadConfig };
+export type Deps = { getGmail: typeof getGmail; loadConfig: typeof loadConfig; spawnWorker?: () => void };
 // `id` is internal (token file, caches); `name` is what tool output shows.
 export type Account = { id: string; name: string; api: GmailApi; email: string };
 

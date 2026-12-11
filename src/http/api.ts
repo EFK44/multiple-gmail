@@ -1,6 +1,7 @@
 import { removeAccount, renameAccount } from '../core/accounts.js';
 import { getAccount, loadConfig, NameError, newAccountId, sameName, updateConfig, validateId, validateName } from '../core/config.js';
 import { AccountError, AuthFlowError, startLoopbackAuth } from '../core/googleAuth.js';
+import { cancelScheduledJob, listScheduledJobs, rescheduleJob } from '../core/scheduler.js';
 import {
   getLocalApiKey,
   loadClient,
@@ -284,6 +285,39 @@ export function createApi(partial: Partial<ApiDeps> = {}) {
         } catch (e) {
           if (e instanceof AccountError && e.code === 'unknown_account') return fail(404, `Unknown account "${alias}".`);
           return fail(500, 'Could not remove the account.');
+        }
+      }
+    }
+
+    if (path === '/scheduled' && method === 'GET') {
+      return ok({ messages: await listScheduledJobs() });
+    }
+
+    if (parts[0] === 'scheduled' && parts.length === 3 && method === 'POST') {
+      let id: string;
+      try {
+        id = decodeURIComponent(parts[1]);
+      } catch {
+        return fail(400, 'Invalid scheduled message id.');
+      }
+      if (parts[2] === 'cancel') {
+        try {
+          const message = await cancelScheduledJob(id);
+          return ok({ ok: true, message });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : 'Could not cancel scheduled message.';
+          return fail(/not found/i.test(msg) ? 404 : /Invalid/i.test(msg) ? 400 : 409, msg);
+        }
+      }
+      if (parts[2] === 'reschedule') {
+        const body = parseJson(req.body);
+        if (!body || typeof body.sendAt !== 'string') return fail(400, 'sendAt is required.');
+        try {
+          const message = await rescheduleJob(id, body.sendAt, {}, remote ? { spawnWorker: () => {} } : {});
+          return ok({ ok: true, message });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : 'Could not reschedule message.';
+          return fail(/not found/i.test(msg) ? 404 : /already|cancelled|currently/i.test(msg) ? 409 : 400, msg);
         }
       }
     }

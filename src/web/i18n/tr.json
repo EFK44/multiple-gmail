@@ -233,6 +233,12 @@
       "button": "Gemini CLI'ya ekle",
       "done": "Gemini CLI'ya eklendi. Kullanmak için Gemini CLI'yı kapatıp yeniden aç."
     },
+    "antigravity": {
+      "title": "Antigravity",
+      "desc": "Antigravity CLI ve IDE. Tek tıkla multiple-gmail'i ~/.gemini/config/mcp_config.json dosyasına ekler. Önce yedek alınır.",
+      "button": "Antigravity'ye ekle",
+      "done": "Antigravity'ye eklendi. Kullanmak için yeni bir oturum başlat."
+    },
     "http": {
       "title": "Diğer uygulamalar: Cursor, VS Code, LM Studio ve diğerleri",
       "desc": "Bu uygulamalar gizli bir anahtarla yerel bir web adresine bağlanır. Çalışmaları için multiple-gmail penceresinin açık olması gerekir.",
@@ -306,6 +312,30 @@
     "label": "Yeni ad",
     "confirm": "Adı kaydet",
     "done": "{old} hesabının yeni adı: {name}."
+  },
+  "scheduled": {
+    "title": "Zamanlanmış e-postalar",
+    "refresh": "Yenile",
+    "empty": "Zamanlanmış e-posta yok.",
+    "colAccount": "Hesap",
+    "colTo": "Alıcı",
+    "colSubject": "Konu",
+    "colSendAt": "Gönderim zamanı",
+    "colStatus": "Durum",
+    "colActions": "İşlemler",
+    "draftLabel": "(taslak)",
+    "cancelBtn": "İptal et",
+    "cancelTitle": "Zamanlanmış e-posta iptal edilsin mi?",
+    "cancelBody": "\"{subject}\" gönderilmeyecek. Gmail'deki hiçbir şey silinmez.",
+    "cancelConfirm": "Gönderimi iptal et",
+    "cancelledOk": "Zamanlanmış e-posta iptal edildi.",
+    "status": {
+      "pending": "Zamanlandı",
+      "sending": "Gönderiliyor",
+      "sent": "Gönderildi",
+      "failed": "Başarısız",
+      "cancelled": "İptal edildi"
+    }
   },
   "remote": {
     "guideNote": "Sunucu modu: Uygulama türü olarak Masaüstü uygulaması yerine Web uygulaması seç ve Yetkili yönlendirme URI'leri altına tam olarak şu adresi ekle:",

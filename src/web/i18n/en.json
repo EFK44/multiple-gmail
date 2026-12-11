@@ -233,6 +233,12 @@
       "button": "Add to Gemini CLI",
       "done": "Added to Gemini CLI. Close and reopen Gemini CLI to use it."
     },
+    "antigravity": {
+      "title": "Antigravity",
+      "desc": "Antigravity CLI and IDE. One click adds multiple-gmail to ~/.gemini/config/mcp_config.json. A backup is made first.",
+      "button": "Add to Antigravity",
+      "done": "Added to Antigravity. Start a new session to use it."
+    },
     "http": {
       "title": "Other apps: Cursor, VS Code, LM Studio and more",
       "desc": "These apps connect to a local web address with a secret key. The multiple-gmail window must be open for them to work.",
@@ -306,6 +312,30 @@
     "label": "New name",
     "confirm": "Save name",
     "done": "{old} is now called {name}."
+  },
+  "scheduled": {
+    "title": "Scheduled messages",
+    "refresh": "Refresh",
+    "empty": "No scheduled messages.",
+    "colAccount": "Account",
+    "colTo": "To",
+    "colSubject": "Subject",
+    "colSendAt": "Send at",
+    "colStatus": "Status",
+    "colActions": "Actions",
+    "draftLabel": "(draft)",
+    "cancelBtn": "Cancel",
+    "cancelTitle": "Cancel scheduled email?",
+    "cancelBody": "This stops \"{subject}\" from being sent. Nothing in Gmail is deleted.",
+    "cancelConfirm": "Cancel sending",
+    "cancelledOk": "Scheduled email cancelled.",
+    "status": {
+      "pending": "Scheduled",
+      "sending": "Sending",
+      "sent": "Sent",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    }
   },
   "remote": {
     "guideNote": "Server mode: for Application type choose Web application instead of Desktop app, and under Authorized redirect URIs add exactly this address:",

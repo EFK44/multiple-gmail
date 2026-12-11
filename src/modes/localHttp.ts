@@ -5,6 +5,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import { loadConfig } from '../core/config.js';
 import { openUrl as defaultOpenUrl } from '../core/openUrl.js';
 import { configPath } from '../core/paths.js';
+import { createSchedulerRunner } from '../core/scheduler.js';
 import { getLocalApiKey } from '../core/secrets.js';
 import { createApi, type ApiDeps } from '../http/api.js';
 import { createRouter } from '../http/router.js';
@@ -50,7 +51,7 @@ export async function startLocalServer(
 
   const sessions = new SessionStore(deps.now);
   // Default legacy posture ('stateless') keeps 2025-era clients working.
-  const mcpHandler = createMcpHandler(() => buildMcpServer(), {
+  const mcpHandler = createMcpHandler(() => buildMcpServer({ spawnWorker: () => {} }), {
     onerror: (e) => logError(`multiple-gmail mcp error: ${e.message}`),
   });
   const mcpNode = toNodeHandler(mcpHandler, {
@@ -81,6 +82,7 @@ export async function startLocalServer(
   });
   port = (server.address() as AddressInfo).port;
   server.on('error', (e) => logError(`multiple-gmail http error: ${e.message}`));
+  const scheduler = createSchedulerRunner({ mode: 'local', deps: { now: deps.now, logError } });
 
   const url = launchUrl();
   log(`multiple-gmail ${VERSION}`);
@@ -100,6 +102,7 @@ export async function startLocalServer(
     url,
     close: () =>
       (closing ??= (async () => {
+        await scheduler.stop();
         await mcpHandler.close().catch(() => {});
         await new Promise<void>((r) => {
           server.close(() => r());

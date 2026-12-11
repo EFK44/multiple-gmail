@@ -5,7 +5,9 @@ import { accountNames, findAccount, getAccount, loadConfig, NameError, sameName,
 import { AccountError, AuthFlowError, startLoopbackAuth } from '../core/googleAuth.js';
 import { loadClient } from '../core/secrets.js';
 import { openUrl } from '../core/openUrl.js';
+import { cancelScheduledJob, createSchedulerRunner, listScheduledJobs, processDueJobs } from '../core/scheduler.js';
 import { clearGmailCache } from '../gmail/client.js';
+import { getAutostart, setAutostart } from '../integrations/autostart.js';
 import { VERSION } from '../version.js';
 import { hashPassword, MIN_PASSWORD_LENGTH } from '../remote/adminAuth.js';
 import { runLocalMode } from './localHttp.js';
@@ -39,6 +41,11 @@ const USAGE = `Usage: multiple-gmail [command]
   accounts reconnect X                re-authorize an account (name, email or id)
   accounts rename X NEW               rename an account
   accounts remove X [--yes]           disconnect an account
+  scheduled list                      list scheduled emails
+  scheduled cancel ID                 cancel a pending scheduled email
+  scheduled run                       send all due scheduled emails once
+  scheduled worker                    run background scheduler until queue is empty
+  autostart [on|off|status]           start multiple-gmail at login
   gen-key                             print a new MULTIPLE_GMAIL_MASTER_KEY
   hash-password                       print an ADMIN_PASSWORD_HASH for serve --remote
   serve --remote                      server mode for web AI apps (see DEPLOY.md)
@@ -285,6 +292,73 @@ async function accounts(args: string[], io: CliIo): Promise<number> {
   return EXIT_USER_ERROR;
 }
 
+async function scheduledCmd(args: string[], io: CliIo): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub === 'list') {
+    const items = await listScheduledJobs();
+    if (!items.length) {
+      io.log('No scheduled messages');
+      return EXIT_OK;
+    }
+    for (const m of items) {
+      const to = m.to.join(', ') || '(draft)';
+      io.log(`${m.id}  ${m.status}  ${m.sendAt}  ${m.account}  -> ${to}  ${m.subject}`);
+    }
+    return EXIT_OK;
+  }
+  if (sub === 'cancel') {
+    if (!rest[0]) {
+      io.error('Usage: scheduled cancel ID');
+      return EXIT_USER_ERROR;
+    }
+    const job = await cancelScheduledJob(rest[0]);
+    io.log(`Cancelled ${job.id}.`);
+    return EXIT_OK;
+  }
+  if (sub === 'run') {
+    const res = await processDueJobs({ logError: (s) => io.error(s) });
+    io.log(`Processed ${res.processed}: ${res.sent} sent, ${res.failed} failed, ${res.pending} pending.`);
+    return EXIT_OK;
+  }
+  if (sub === 'worker') {
+    const runner = createSchedulerRunner({
+      mode: 'worker',
+      exitWhenEmpty: true,
+      deps: { logError: (s) => io.error(s) },
+    });
+    const stop = () => void runner.stop();
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    await runner.done;
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+    return EXIT_OK;
+  }
+  io.error(USAGE);
+  return EXIT_USER_ERROR;
+}
+
+async function autostartCmd(args: string[], io: CliIo): Promise<number> {
+  const [sub] = args;
+  if (!sub || sub === 'status') {
+    const on = await getAutostart();
+    io.log(on ? 'Autostart is enabled.' : 'Autostart is disabled.');
+    return EXIT_OK;
+  }
+  if (sub === 'on') {
+    await setAutostart(true);
+    io.log('Autostart enabled.');
+    return EXIT_OK;
+  }
+  if (sub === 'off') {
+    await setAutostart(false);
+    io.log('Autostart disabled.');
+    return EXIT_OK;
+  }
+  io.error('Usage: autostart [on|off|status]');
+  return EXIT_USER_ERROR;
+}
+
 export async function runCli(argv: string[], io: CliIo = defaultIo()): Promise<number> {
   const [cmd, ...rest] = argv;
   try {
@@ -306,6 +380,8 @@ export async function runCli(argv: string[], io: CliIo = defaultIo()): Promise<n
       return EXIT_OK;
     }
     if (cmd === 'accounts') return await accounts(rest, io);
+    if (cmd === 'scheduled') return await scheduledCmd(rest, io);
+    if (cmd === 'autostart') return await autostartCmd(rest, io);
     if (cmd === 'hash-password') return await hashPasswordCommand(io);
     if (cmd === 'serve' && rest.includes('--remote')) return await runRemoteMode(io.env ?? process.env, io);
     io.error(USAGE);

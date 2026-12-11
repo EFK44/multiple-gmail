@@ -1,9 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../../src/core/config.js';
+import { resetMasterKeyCacheForTests, useMasterKey } from '../../src/core/masterKey.js';
+import { processDueJobs } from '../../src/core/scheduler.js';
 import type { GmailApi } from '../../src/gmail/client.js';
 import { buildMcpServer } from '../../src/mcp/buildServer.js';
 import { resolveAccounts } from '../../src/mcp/accountArg.js';
@@ -11,6 +14,7 @@ import { parseAddressList } from '../../src/gmail/shape.js';
 import { restoreTestHome } from '../setup.js';
 
 const TOOL_NAMES = [
+  'cancel_scheduled_message',
   'create_draft',
   'get_message',
   'get_thread',
@@ -18,7 +22,9 @@ const TOOL_NAMES = [
   'list_accounts',
   'list_drafts',
   'list_labels',
+  'list_scheduled_messages',
   'reply',
+  'reschedule_message',
   'search_threads',
   'send_message',
   'unlabel_thread',
@@ -124,17 +130,19 @@ async function call(name: string, args: Record<string, unknown>) {
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'mg-mcp-'));
   process.env.MULTIPLE_GMAIL_HOME = join(root, 'home');
+  useMasterKey(randomBytes(32));
   apis = { alpha: fakeApi('alpha'), beta: fakeApi('beta') };
   await connect();
 });
 afterEach(async () => {
   await client.close();
+  resetMasterKeyCacheForTests();
   restoreTestHome();
   await rm(root, { recursive: true, force: true });
 });
 
 describe('tool list', () => {
-  it('exposes exactly the 11 tools, none destructive of mail', async () => {
+  it('exposes exactly the 14 tools, none destructive of mail', async () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual(TOOL_NAMES);
@@ -182,7 +190,7 @@ describe('resolveAccounts', () => {
   });
   it('rejects all where not allowed and unknown accounts', async () => {
     await expect(resolveAccounts('all', false, load)).rejects.toThrow(
-      "This tool needs one account; 'all' is only for search_threads, list_labels, list_drafts.",
+      "This tool needs one account; 'all' is only for search_threads, list_labels, list_drafts, list_scheduled_messages.",
     );
     await expect(resolveAccounts('nope', false, load)).rejects.toThrow(/alpha, beta/);
   });
@@ -600,5 +608,95 @@ describe('labels', () => {
     });
     const { r } = await call('unlabel_thread', { account: 'alpha', threadId: 'T1', labelIds: [] });
     expect(r.isError).toBe(true);
+  });
+});
+
+describe('scheduled sending', () => {
+  const future1 = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const future2 = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
+  it('send_message with sendAt schedules instead of sending immediately, and lists/reschedules/cancels', async () => {
+    const { r, data } = await call('send_message', {
+      account: 'alpha',
+      to: ['bob@example.org'],
+      subject: 'Tomorrow',
+      body: 'Hello later',
+      sendAt: future1,
+    });
+    expect(r.isError).toBeFalsy();
+    expect(data!.scheduled).toBe(true);
+    expect(data!.status).toBe('pending');
+    expect(data!.sendAt).toBe(future1);
+    expect(apis.alpha.users.messages.send).not.toHaveBeenCalled();
+
+    const listed = await call('list_scheduled_messages', { account: 'all' });
+    expect(listed.data!.messages).toHaveLength(1);
+    expect(listed.data!.messages[0].id).toBe(data!.id);
+
+    const moved = await call('reschedule_message', { account: 'alpha', id: data!.id, sendAt: future2 });
+    expect(moved.r.isError).toBeFalsy();
+    expect(moved.data!.rescheduled).toBe(true);
+    expect(moved.data!.sendAt).toBe(future2);
+
+    const cancelled = await call('cancel_scheduled_message', { account: 'alpha', id: data!.id });
+    expect(cancelled.r.isError).toBeFalsy();
+    expect(cancelled.data!.cancelled).toBe(true);
+    expect(cancelled.data!.status).toBe('cancelled');
+
+    const pendingOnly = await call('list_scheduled_messages', { account: 'alpha', status: 'pending' });
+    expect(pendingOnly.data!.messages).toEqual([]);
+  });
+
+  it('send_message schedules an existing draftId with sendAt', async () => {
+    const { r, data } = await call('send_message', {
+      account: 'alpha',
+      draftId: 'd1',
+      sendAt: future1,
+    });
+    expect(r.isError).toBeFalsy();
+    expect(data!.scheduled).toBe(true);
+    expect(data!.draftId).toBe('d1');
+    expect(apis.alpha.users.drafts.get).toHaveBeenCalled();
+    expect(apis.alpha.users.drafts.send).not.toHaveBeenCalled();
+  });
+
+  it('reply with sendAt schedules a threaded reply with attachments and delivers when due', async () => {
+    await mkdir(join(root, 'files'), { recursive: true });
+    const file = join(root, 'files', 'note.txt');
+    await writeFile(file, 'HELLO');
+
+    const { r, data } = await call('reply', {
+      account: 'alpha',
+      messageId: 'M1',
+      body: 'Scheduled reply',
+      attachments: [{ path: file }],
+      sendAt: future1,
+    });
+    expect(r.isError).toBeFalsy();
+    expect(data!.scheduled).toBe(true);
+    expect(data!.threadId).toBe('T9');
+    expect(data!.attachments).toEqual([{ filename: 'note.txt', size: 5 }]);
+    expect(apis.alpha.users.messages.send).not.toHaveBeenCalled();
+
+    // Deliver when time arrives
+    const due = await processDueJobs({
+      now: () => Date.parse(future1) + 1000,
+      loadConfig: async () => cfg,
+      getGmail: (async (alias: string) => ({ api: apis[alias] as unknown as GmailApi, email: `${alias}@example.com` })) as never,
+    });
+    expect(due.sent).toBe(1);
+    expect(apis.alpha.users.messages.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid or past sendAt before calling Gmail', async () => {
+    const { r, text } = await call('send_message', {
+      account: 'alpha',
+      to: ['bob@example.org'],
+      body: 'late',
+      sendAt: '2020-01-01T10:00:00Z',
+    });
+    expect(r.isError).toBe(true);
+    expect(text).toMatch(/future/i);
+    expect(apis.alpha.users.messages.send).not.toHaveBeenCalled();
   });
 });

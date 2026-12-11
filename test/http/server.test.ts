@@ -110,7 +110,7 @@ describe('local http server', () => {
     expect(r.status).toBe(403);
   });
 
-  it('/mcp with bearer serves tools/list with 11 tools', async () => {
+  it('/mcp with bearer serves tools/list with 14 tools', async () => {
     const s = await start();
     const key = await getLocalApiKey();
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${portOf(s)}/mcp`), {
@@ -120,7 +120,7 @@ describe('local http server', () => {
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(11);
+      expect(tools).toHaveLength(14);
     } finally {
       await client.close();
     }

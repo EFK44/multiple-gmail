@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { parseSendAt, scheduleJob } from '../../core/scheduler.js';
 import type { GmailApi } from '../../gmail/client.js';
 import { loadAttachments, type AttachmentInput, type LoadedAttachment } from '../../gmail/attachments.js';
 import { addrOf, buildMime, buildRaw, replyHeaders, type RawOptions, type ReplyHeaders } from '../../gmail/compose.js';
@@ -18,6 +19,13 @@ const addresses = (what: string) =>
 const subject = z.string().optional().describe('Subject line. For replies it defaults to "Re: <original subject>".');
 const body = z.string().optional().describe('Plain text body. Plain text only: no Markdown, it is not rendered.');
 const htmlBody = z.string().optional().describe('Optional HTML body for rich formatting, sent alongside body.');
+const sendAt = z
+  .string()
+  .optional()
+  .describe(
+    'Optional ISO 8601 date-time with timezone (for example "2026-12-12T09:00:00+03:00" or "2026-12-12T06:00:00Z") ' +
+      'to schedule sending for later instead of sending immediately.',
+  );
 
 const attachmentsField = z
   .array(
@@ -45,6 +53,14 @@ const filesOf = (args: object) => loadAttachments((args as WithFiles).attachment
 
 const listed = (a: LoadedAttachment[]) =>
   a.length ? { attachments: a.map((x) => ({ filename: x.filename, size: x.content.length })) } : {};
+
+const encodeFiles = (a: LoadedAttachment[]) =>
+  a.length ? a.map((x) => ({ filename: x.filename, contentBase64: x.content.toString('base64') })) : undefined;
+
+const headerValue = (headers: { name?: string | null; value?: string | null }[] | undefined, name: string): string => {
+  const lower = name.toLowerCase();
+  return headers?.find((h) => h.name?.toLowerCase() === lower)?.value ?? '';
+};
 
 const SEND_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 
@@ -137,10 +153,11 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
       title: 'Send message',
       description:
         `Multi-account Gmail. Send an email from one account (account "all" is not allowed). ${APPROVAL} ` +
-        'With draftId, sends that existing draft as is (give no other fields). Otherwise sends a new message from ' +
+        'With draftId, sends that existing draft as is (give no other fields except optional sendAt). Otherwise sends a new message from ' +
         'to/cc/bcc/subject/body/htmlBody; body is plain text (no Markdown), htmlBody is optional rich text. ' +
         'replyToMessageId or replyThreadId sends it as a reply in that thread (to answer a message, reply is simpler). ' +
-        'Returns id, threadId, labelIds and viewUrl.' + attDoc,
+        'Pass sendAt (ISO 8601 with timezone) to schedule sending for later. ' +
+        'Returns id, threadId, labelIds and viewUrl (or scheduled job details when sendAt is set).' + attDoc,
       inputSchema: z.object({
         account: accountParam,
         draftId: z.string().optional().describe('Id of an existing draft (from create_draft or list_drafts) to send as is.'),
@@ -152,13 +169,14 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
         htmlBody,
         replyToMessageId: z.string().optional().describe('Message id to reply to; threads the message.'),
         replyThreadId: z.string().optional().describe('Thread id to reply in; threads after its newest message.'),
+        sendAt,
         ...att,
       }),
       annotations: SEND_ANNOTATIONS,
     },
     async (args) =>
       run(async () => {
-        const { account, draftId, ...fields } = args;
+        const { account, draftId, sendAt: when, ...fields } = args;
         if (draftId) {
           if (Object.values(fields).some((v) => v !== undefined)) {
             throw friendly('draftId sends the draft as is; omit the other fields, or edit by creating a new draft.');
@@ -168,8 +186,65 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
             'send_message needs draftId, or to with at least one recipient. To answer a message use reply.',
           );
         }
+        if (when !== undefined) parseSendAt(when);
         const files = await filesOf(args);
-        return oneAccount(deps, account, async ({ name, api, email }) => {
+        return oneAccount(deps, account, async ({ id, name, api, email }) => {
+          if (when !== undefined) {
+            if (draftId) {
+              const draft = (
+                await api.users.drafts.get({ userId: 'me', id: draftId, format: 'metadata' })
+              ).data;
+              const hdrs = draft.message?.payload?.headers;
+              const draftTo = parseAddressList(headerValue(hdrs, 'To'));
+              const draftSubject = headerValue(hdrs, 'Subject');
+              const tid = draft.message?.threadId ?? undefined;
+              const job = await scheduleJob(
+                {
+                  accountId: id,
+                  accountName: name,
+                  sendAt: when,
+                  to: draftTo,
+                  subject: draftSubject,
+                  draftId,
+                  threadId: tid,
+                  payload: { kind: 'draft', draftId },
+                },
+                { loadConfig: deps.loadConfig, spawnWorker: deps.spawnWorker },
+              );
+              return { scheduled: true, ...job };
+            }
+            const { rh, threadId } = await threading(api, email, args.replyToMessageId, args.replyThreadId);
+            const subj = args.subject ?? rh?.subject ?? '';
+            const job = await scheduleJob(
+              {
+                accountId: id,
+                accountName: name,
+                sendAt: when,
+                to: args.to!,
+                cc: args.cc,
+                bcc: args.bcc,
+                subject: subj,
+                threadId,
+                attachmentNames: files.length ? files.map((f) => f.filename) : undefined,
+                payload: {
+                  kind: 'compose',
+                  from: email,
+                  to: args.to!,
+                  cc: args.cc,
+                  bcc: args.bcc,
+                  subject: subj,
+                  body: args.body,
+                  htmlBody: args.htmlBody,
+                  inReplyTo: rh?.inReplyTo || undefined,
+                  references: rh?.references || undefined,
+                  threadId,
+                  attachments: encodeFiles(files),
+                },
+              },
+              { loadConfig: deps.loadConfig, spawnWorker: deps.spawnWorker },
+            );
+            return { scheduled: true, ...job, ...listed(files) };
+          }
           let data;
           if (draftId) {
             data = (await api.users.drafts.send({ userId: 'me', requestBody: { id: draftId } })).data;
@@ -212,7 +287,8 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
         `Multi-account Gmail. Reply to a message from one account, in its thread (account "all" is not allowed). ${APPROVAL} ` +
         'By default replies to the sender (or Reply-To). replyAll also includes the original From, To and Cc, ' +
         "minus this account's own address. Explicit to or cc replace the computed lists. body is plain text " +
-        '(no Markdown); htmlBody is optional rich text. Returns id, threadId, labelIds and viewUrl.' + attDoc,
+        '(no Markdown); htmlBody is optional rich text. Pass sendAt (ISO 8601 with timezone) to schedule sending for later. ' +
+        'Returns id, threadId, labelIds and viewUrl (or scheduled job details when sendAt is set).' + attDoc,
       inputSchema: z.object({
         account: accountParam,
         messageId: z.string().min(1).describe('Id of the message to reply to.'),
@@ -222,6 +298,7 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
         to: addresses('Override recipient'),
         cc: addresses('Override Cc'),
         bcc: addresses('Bcc'),
+        sendAt,
         ...att,
       }),
       annotations: SEND_ANNOTATIONS,
@@ -229,8 +306,9 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
     async (args) =>
       run(async () => {
         if (!args.body && !args.htmlBody) throw friendly('reply needs body (or htmlBody).');
+        if (args.sendAt !== undefined) parseSendAt(args.sendAt);
         const files = await filesOf(args);
-        return oneAccount(deps, args.account, async ({ name, api, email }) => {
+        return oneAccount(deps, args.account, async ({ id, name, api, email }) => {
           const rh = await replyHeaders(api, args.messageId, email);
           const self = email.trim().toLowerCase();
           const computedTo = rh.to.filter((x) => addrOf(x) !== self);
@@ -247,6 +325,37 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
             }
           }
           if (!to.length) throw friendly('No recipient found for this reply; pass to explicitly.');
+          if (args.sendAt !== undefined) {
+            const job = await scheduleJob(
+              {
+                accountId: id,
+                accountName: name,
+                sendAt: args.sendAt,
+                to,
+                cc: cc.length ? cc : undefined,
+                bcc: args.bcc,
+                subject: rh.subject,
+                threadId: rh.threadId || undefined,
+                attachmentNames: files.length ? files.map((f) => f.filename) : undefined,
+                payload: {
+                  kind: 'compose',
+                  from: email,
+                  to,
+                  cc: cc.length ? cc : undefined,
+                  bcc: args.bcc,
+                  subject: rh.subject,
+                  body: args.body,
+                  htmlBody: args.htmlBody,
+                  inReplyTo: rh.inReplyTo || undefined,
+                  references: rh.references || undefined,
+                  threadId: rh.threadId || undefined,
+                  attachments: encodeFiles(files),
+                },
+              },
+              { loadConfig: deps.loadConfig, spawnWorker: deps.spawnWorker },
+            );
+            return { scheduled: true, ...job, ...listed(files) };
+          }
           const out = await outgoing({
             from: email,
             to,

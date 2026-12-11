@@ -1,6 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { saveConfig } from '../../src/core/config.js';
+import { resetMasterKeyCacheForTests, useMasterKey } from '../../src/core/masterKey.js';
+import { scheduleJob } from '../../src/core/scheduler.js';
 import { createApi } from '../../src/http/api.js';
 import { tempHome } from '../http/helpers.js';
 
@@ -73,6 +76,7 @@ describe('wizard API contract', { timeout: 30000 }, () => {
     expect(typeof j.claudeDesktop.configured).toBe('boolean');
     expect(Array.isArray(j.claudeDesktop.configPaths)).toBe(true);
     expect(typeof j.geminiCli.configured).toBe('boolean');
+    expect(typeof j.antigravity.configured).toBe('boolean');
     expect(typeof j.claudeCode.available).toBe('boolean');
     expect(typeof j.claudeCode.command).toBe('string');
     expect(j.http.url).toBe('http://127.0.0.1:47110/mcp');
@@ -127,5 +131,39 @@ describe('wizard API contract', { timeout: 30000 }, () => {
     expect(s.accounts).toEqual([{ id: 'beta', name: 'beta', email: 'you@example.com', status: 'ok' }]);
     const r = await api('POST', '/accounts/beta/rename', { name: 'Kişisel' });
     expect(r.json).toEqual({ ok: true, id: 'beta', name: 'Kişisel' });
+  });
+
+  it('GET /scheduled, POST /scheduled/:id/reschedule and cancel work', async () => {
+    useMasterKey(randomBytes(32));
+    try {
+      const api = wizardApi();
+      expect((await api('GET', '/scheduled')).json).toEqual({ messages: [] });
+      const t1 = new Date(Date.now() + 3600_000).toISOString();
+      const t2 = new Date(Date.now() + 7200_000).toISOString();
+      const job = await scheduleJob(
+        {
+          accountId: 'beta',
+          accountName: 'Work',
+          sendAt: t1,
+          to: ['alice@example.com'],
+          subject: 'Hello',
+          payload: { kind: 'compose', from: 'w@example.com', to: ['alice@example.com'], subject: 'Hello', body: 'hi' },
+        },
+        { spawnWorker: () => {} },
+      );
+      const list = asObj((await api('GET', '/scheduled')).json);
+      expect(list.messages).toHaveLength(1);
+      expect(list.messages[0].id).toBe(job.id);
+
+      const moved = await api('POST', `/scheduled/${job.id}/reschedule`, { sendAt: t2 });
+      expect(moved.status).toBe(200);
+      expect(asObj(moved.json).message.sendAt).toBe(t2);
+
+      const cancelled = await api('POST', `/scheduled/${job.id}/cancel`, {});
+      expect(cancelled.status).toBe(200);
+      expect(asObj(cancelled.json).message.status).toBe('cancelled');
+    } finally {
+      resetMasterKeyCacheForTests();
+    }
   });
 });

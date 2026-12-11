@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { antigravityConfigPath } from '../../src/integrations/antigravity.js';
 import { claudeDesktopConfigCandidates } from '../../src/integrations/claudeDesktop.js';
 import { geminiSettingsPath } from '../../src/integrations/geminiCli.js';
 import { createIntegrationsApi } from '../../src/integrations/routes.js';
@@ -69,6 +70,15 @@ describe('integrations routes', () => {
     const file = geminiSettingsPath();
     expect(JSON.parse(await readFile(file, 'utf8')).mcpServers['multiple-gmail']).toEqual(launch);
     expect(((await a('GET', '/integrations', ''))!.json as any).geminiCli.configured).toBe(true);
+  });
+
+  it('POST antigravity creates .gemini/config/mcp_config.json and then reports configured', async () => {
+    const a = api();
+    const r = await a('POST', '/integrations/antigravity', '');
+    expect(r!.status).toBe(200);
+    const file = antigravityConfigPath();
+    expect(JSON.parse(await readFile(file, 'utf8')).mcpServers['multiple-gmail']).toEqual(launch);
+    expect(((await a('GET', '/integrations', ''))!.json as any).antigravity.configured).toBe(true);
   });
 
   it('an entry for another multiple-gmail path reports outdated until it is updated', async () => {

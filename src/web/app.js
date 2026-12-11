@@ -46,6 +46,7 @@ const S = {
   showKey: false,
   integrations: null,
   autostart: null,
+  scheduled: null,
   results: {},
   upload: null,
   guideDone: loadGuideDone(),
@@ -1091,6 +1092,23 @@ function geminiCard(info) {
   );
 }
 
+function antigravityCard(info) {
+  const res = S.results.antigravity;
+  let out = null;
+  if (res?.busy) out = msg('info', t('common.working'));
+  else if (res?.error) out = msg('error', res.error);
+  else if (res?.data) out = msg('ok', t('ai.antigravity.done'), writtenList(res.data.written));
+  else if (info?.configured) out = msg('quiet', t('ai.already'));
+  else if (info?.outdated) out = msg('warn', t('ai.outdated'));
+  return card(
+    'antigravity',
+    'ai.antigravity.title',
+    h('p', {}, t('ai.antigravity.desc')),
+    h('div', { class: 'row-actions' }, h('button', { type: 'button', class: 'btn btn-primary', id: 'add-antigravity', disabled: res?.busy, onclick: () => runIntegration('antigravity', '/integrations/antigravity') }, info?.outdated && !info?.configured ? t('ai.update') : t('ai.antigravity.button'))),
+    out,
+  );
+}
+
 function httpCard(info) {
   if (!info) return null;
   const masked = S.state?.apiKeyMasked ?? '';
@@ -1205,6 +1223,7 @@ function aiScreen() {
           claudeDesktopCard(info.claudeDesktop),
           claudeCodeCard(info.claudeCode),
           geminiCard(info.geminiCli),
+          antigravityCard(info.antigravity),
           httpCard(info.http),
           card('web', 'ai.web.title', h('p', {}, t('ai.web.desc'))),
         );
@@ -1355,11 +1374,54 @@ async function setAutostartNow(enabled) {
   announce(S.autostart.error ?? (S.autostart.enabled ? tOs('dashboard.autostartOn') : tOs('dashboard.autostartOff')));
 }
 
+async function loadScheduled() {
+  try {
+    const r = await api('GET', '/scheduled');
+    S.scheduled = r.ok ? { items: r.json.messages ?? [] } : { items: [], error: serverError(r) };
+  } catch (e) {
+    if (e instanceof SessionLost) return;
+    S.scheduled = { items: [], error: e.message };
+  }
+  if (S.screen === 'dashboard') render();
+}
+
+async function cancelScheduledNow(id) {
+  try {
+    const r = await api('POST', `/scheduled/${encodeURIComponent(id)}/cancel`, {});
+    S.dashMsg = r.ok ? { kind: 'ok', key: 'scheduled.cancelledOk' } : { kind: 'error', raw: serverError(r) };
+    await loadScheduled();
+    render();
+    announce(msgText(S.dashMsg));
+  } catch (e) {
+    if (!(e instanceof SessionLost)) announce(e.message);
+  }
+}
+
+function formatLocalTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  try {
+    return d.toLocaleString(S.lang === 'tr' ? 'tr-TR' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  } catch {
+    return iso;
+  }
+}
+
+function scheduledBadge(status) {
+  const tone = status === 'sent' ? 'connected' : status === 'failed' ? 'error' : status === 'cancelled' ? 'failed' : 'pending';
+  const key = ['pending', 'sending', 'sent', 'failed', 'cancelled'].includes(status) ? status : 'pending';
+  return h('span', { class: `badge badge-${tone}` }, h('span', { class: 'dot', 'aria-hidden': 'true' }), t(`scheduled.status.${key}`));
+}
+
 function dashboardScreen() {
   const remote = isRemote();
   if (!remote && S.autostart === null) {
     S.autostart = { loading: true };
     loadAutostart();
+  }
+  if (S.scheduled === null) {
+    S.scheduled = { loading: true, items: [] };
+    loadScheduled();
   }
   const rows = accounts().map((a) => {
     const flow = S.flows.get(a.id);
@@ -1467,6 +1529,71 @@ function dashboardScreen() {
       ),
       needsReauth ? h('p', { class: 'note note-warn' }, t('dashboard.reconnectHint')) : null,
     ),
+    (() => {
+      const sc = S.scheduled ?? { loading: true, items: [] };
+      const items = sc.items ?? [];
+      const body = sc.loading
+        ? h('p', { class: 'loading' }, t('app.loading'))
+        : sc.error
+          ? msg('error', sc.error)
+          : !items.length
+            ? h('p', { class: 'note note-quiet' }, t('scheduled.empty'))
+            : h(
+                'table',
+                { class: 'acct-table' },
+                h('thead', {}, h('tr', {}, ['colAccount', 'colTo', 'colSubject', 'colSendAt', 'colStatus', 'colActions'].map((k) => h('th', { scope: 'col' }, t(`scheduled.${k}`))))),
+                h(
+                  'tbody',
+                  {},
+                  items.map((m) =>
+                    h(
+                      'tr',
+                      {},
+                      h('th', { scope: 'row', 'data-label': t('scheduled.colAccount') }, m.account),
+                      h('td', { 'data-label': t('scheduled.colTo') }, (m.to ?? []).join(', ') || (m.draftId ? t('scheduled.draftLabel') : '')),
+                      h('td', { 'data-label': t('scheduled.colSubject') }, m.subject || ''),
+                      h('td', { 'data-label': t('scheduled.colSendAt') }, formatLocalTime(m.sendAt)),
+                      h('td', { 'data-label': t('scheduled.colStatus') }, scheduledBadge(m.status)),
+                      h(
+                        'td',
+                        { class: 'cell-actions', 'data-label': t('scheduled.colActions') },
+                        m.status === 'pending' || m.status === 'failed'
+                          ? h(
+                              'button',
+                              {
+                                type: 'button',
+                                class: 'btn btn-small btn-quiet btn-danger-quiet',
+                                id: `cancel-sched-${m.id}`,
+                                onclick: (e) =>
+                                  openDialog({
+                                    title: t('scheduled.cancelTitle'),
+                                    body: t('scheduled.cancelBody', { subject: m.subject || m.id }),
+                                    confirmLabel: t('scheduled.cancelConfirm'),
+                                    danger: true,
+                                    trigger: e.currentTarget,
+                                    onConfirm: () => cancelScheduledNow(m.id),
+                                  }),
+                              },
+                              t('scheduled.cancelBtn'),
+                            )
+                          : null,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+      return h(
+        'section',
+        { class: 'panel', 'aria-labelledby': 'dash-scheduled' },
+        h(
+          'div',
+          { class: 'panel-head' },
+          h('h2', { id: 'dash-scheduled' }, t('scheduled.title')),
+          h('button', { type: 'button', class: 'btn btn-small btn-secondary', id: 'dash-scheduled-refresh', onclick: () => { S.scheduled = { loading: true, items: [] }; render(); loadScheduled(); } }, t('scheduled.refresh')),
+        ),
+        body,
+      );
+    })(),
     h(
       'section',
       { class: 'panel', 'aria-labelledby': 'dash-ai' },

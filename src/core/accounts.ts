@@ -1,4 +1,5 @@
 import { loadConfig, saveConfig, NameError, getAccount, validateId, validateName, withConfigLock } from './config.js';
+import { cancelAccountScheduledJobs } from './scheduler.js';
 import { deleteToken, loadToken, type StoredToken } from './secrets.js';
 
 export type ConnectedAccount = { id: string; name: string; email: string };
@@ -54,6 +55,7 @@ export async function removeAccount(id: string, deps: RemoveDeps = {}): Promise<
   }
 
   await deleteToken(a);
+  await cancelAccountScheduledJobs(a).catch(() => {});
   await withConfigLock(async () => {
     const fresh = await loadConfig();
     if (getAccount(fresh, a) || fresh.defaultAccount === a) {

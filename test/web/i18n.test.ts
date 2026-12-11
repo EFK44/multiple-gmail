@@ -71,6 +71,8 @@ const DYNAMIC_KEYS = [
   ...['s1', 's2', 's3', 's4', 's5', 's6'].map((s) => `workspace.${s}`),
   ...['connected', 'needs_reauth', 'error', 'pending', 'failed'].map((s) => `status.${s}`),
   ...['colName', 'colEmail', 'colStatus', 'colActions'].map((k) => `dashboard.${k}`),
+  ...['colAccount', 'colTo', 'colSubject', 'colSendAt', 'colStatus', 'colActions'].map((k) => `scheduled.${k}`),
+  ...['pending', 'sending', 'sent', 'failed', 'cancelled'].map((s) => `scheduled.status.${s}`),
 ];
 
 describe('wizard dynamic i18n keys', () => {

@@ -6,7 +6,8 @@ export const ACCOUNT_DESCRIPTION = 'Account name or email from list_accounts. Us
 
 export const accountParam = z.string().min(1).describe(ACCOUNT_DESCRIPTION);
 
-export const ALL_NOT_ALLOWED = "This tool needs one account; 'all' is only for search_threads, list_labels, list_drafts.";
+export const ALL_NOT_ALLOWED =
+  "This tool needs one account; 'all' is only for search_threads, list_labels, list_drafts, list_scheduled_messages.";
 
 export type ResolvedAccount = { id: string; name: string };
 

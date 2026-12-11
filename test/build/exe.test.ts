@@ -50,7 +50,7 @@ describe.skipIf(!existsSync(EXE))('packaged exe', () => {
     expect(stderr).not.toMatch(/experimental|single executable/i);
   });
 
-  it('runs --stdio from a path with non-ASCII and spaces and lists 11 tools', async () => {
+  it('runs --stdio from a path with non-ASCII and spaces and lists 14 tools', async () => {
     const dir = join(root, 'Masaüstü test');
     const home = join(root, 'home-stdio');
     await mkdir(dir, { recursive: true });
@@ -69,7 +69,7 @@ describe.skipIf(!existsSync(EXE))('packaged exe', () => {
     await client.connect(transport);
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(11);
+      expect(tools).toHaveLength(14);
       expect(errors).toEqual([]);
     } finally {
       await client.close();

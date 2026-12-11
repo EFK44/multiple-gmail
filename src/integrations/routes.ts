@@ -1,5 +1,6 @@
 import { loadConfig } from '../core/config.js';
 import type { ApiResponse } from '../http/api.js';
+import { addToAntigravity, antigravityConfigPath, antigravityStatus } from './antigravity.js';
 import { getAutostart, setAutostart } from './autostart.js';
 import { addToClaudeDesktop, claudeDesktopStatus, claudeDesktopTargets } from './claudeDesktop.js';
 import { claudeCodeCommand, findClaude, runClaudeAdd, type RunResult } from './claudeCode.js';
@@ -72,6 +73,7 @@ export function createIntegrationsApi(partial: Partial<IntegrationsDeps> = {}) {
               ? { supported: true, configPath: targets[0] ?? null, configPaths: targets, ...(await claudeDesktopStatus(platform, spec.command)) }
               : { supported: false },
           geminiCli: { configPath: geminiSettingsPath(), ...(await geminiStatus(spec.command)) },
+          antigravity: { configPath: antigravityConfigPath(), ...(await antigravityStatus(spec.command)) },
           claudeCode: { available: claude !== null, command: claudeCodeCommand(spec) },
           http: {
             url: `http://127.0.0.1:${port}/mcp`,
@@ -91,6 +93,10 @@ export function createIntegrationsApi(partial: Partial<IntegrationsDeps> = {}) {
 
     if (path === '/integrations/gemini-cli' && method === 'POST') {
       return guarded(async () => ok({ ok: true, written: [await addToGeminiCli(deps.launch())] }));
+    }
+
+    if (path === '/integrations/antigravity' && method === 'POST') {
+      return guarded(async () => ok({ ok: true, written: [await addToAntigravity(deps.launch())] }));
     }
 
     if (path === '/integrations/claude-code' && method === 'POST') {

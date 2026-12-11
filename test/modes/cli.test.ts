@@ -1,9 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli, type CliIo } from '../../src/modes/cli.js';
 import { saveConfig } from '../../src/core/config.js';
+import { resetMasterKeyCacheForTests, useMasterKey } from '../../src/core/masterKey.js';
+import { scheduleJob } from '../../src/core/scheduler.js';
 import { restoreTestHome } from '../setup.js';
 
 let dir: string;
@@ -205,5 +208,42 @@ describe('cli free-form names', () => {
     const o = io({ isTty: true, confirm: async () => 'nope' });
     expect(await runCli(['accounts', 'remove', 'İş Hesabı'], o)).toBe(1);
     expect(o.err.join('\n')).toContain('Cancelled');
+  });
+
+  it('scheduled list, cancel, and run work from CLI', async () => {
+    useMasterKey(randomBytes(32));
+    try {
+      const empty = io();
+      expect(await runCli(['scheduled', 'list'], empty)).toBe(0);
+      expect(empty.out.join('\n')).toContain('No scheduled messages');
+
+      const future = new Date(Date.now() + 3600_000).toISOString();
+      const job = await scheduleJob(
+        {
+          accountId: 'alpha',
+          accountName: 'Work',
+          sendAt: future,
+          to: ['alice@example.com'],
+          subject: 'CLI Test',
+          payload: { kind: 'compose', from: 'w@example.com', to: ['alice@example.com'], subject: 'CLI Test', body: 'hi' },
+        },
+        { spawnWorker: () => {} },
+      );
+
+      const listed = io();
+      expect(await runCli(['scheduled', 'list'], listed)).toBe(0);
+      expect(listed.out.join('\n')).toContain(job.id);
+      expect(listed.out.join('\n')).toContain('CLI Test');
+
+      const cancelled = io();
+      expect(await runCli(['scheduled', 'cancel', job.id], cancelled)).toBe(0);
+      expect(cancelled.out.join('\n')).toContain(`Cancelled ${job.id}`);
+
+      const ran = io();
+      expect(await runCli(['scheduled', 'run'], ran)).toBe(0);
+      expect(ran.out.join('\n')).toContain('Processed 0');
+    } finally {
+      resetMasterKeyCacheForTests();
+    }
   });
 });

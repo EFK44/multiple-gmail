@@ -129,7 +129,7 @@ describe('remote oauth: full flow', () => {
     expect(t.expires_in).toBe(3600);
     expect(typeof t.refresh_token).toBe('string');
 
-    expect(await listTools(t.access_token)).toBe(11);
+    expect(await listTools(t.access_token)).toBe(14);
   }, 30_000);
 
   it('tokens are stored only as hashes in remote-tokens.enc and survive a restart', async () => {

@@ -4,6 +4,7 @@ import { hostHeaderValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { createMcpHandler, getOAuthProtectedResourceMetadataUrl, requireBearerAuth } from '@modelcontextprotocol/server';
 import { createWebAuth, type LoopbackDeps } from '../core/googleAuth.js';
 import { keyFromEnv, useMasterKey } from '../core/masterKey.js';
+import { createSchedulerRunner } from '../core/scheduler.js';
 import { createApi } from '../http/api.js';
 import { CSP, MAX_JSON_BODY, readBody } from '../http/router.js';
 import { readStatic } from '../http/static.js';
@@ -171,7 +172,9 @@ export async function createRemoteServer(opts: { env: Env; deps?: RemoteServerDe
   const mcpUrl = new URL(cfg.mcpUrl);
   const resourceMetadataUrl = getOAuthProtectedResourceMetadataUrl(mcpUrl);
   const gate = requireBearerAuth({ verifier: oauth.verifier, expectedResource: mcpUrl, resourceMetadataUrl, requiredScopes: [SCOPE] });
-  const mcpHandler = createMcpHandler(() => buildMcpServer({ attachments: false }), { onerror: (e) => logError(`multiple-gmail mcp error: ${e.message}`) });
+  const mcpHandler = createMcpHandler(() => buildMcpServer({ attachments: false, spawnWorker: () => {} }), {
+    onerror: (e) => logError(`multiple-gmail mcp error: ${e.message}`),
+  });
   const mcpNode = toNodeHandler(mcpHandler, { onerror: (e) => logError(`multiple-gmail mcp error: ${e.message}`) });
 
   const validateHost = hostHeaderValidation([new URL(cfg.publicUrl).hostname]);
@@ -341,6 +344,7 @@ export async function createRemoteServer(opts: { env: Env; deps?: RemoteServerDe
   });
   const port = (server.address() as AddressInfo).port;
   server.on('error', (e) => logError(`multiple-gmail http error: ${e.message}`));
+  const scheduler = createSchedulerRunner({ mode: 'remote', deps: { now, logError } });
   log(`multiple-gmail ${VERSION} remote mode`);
   log(`Listening on ${cfg.host}:${port}. Public URL: ${cfg.publicUrl}`);
   log(`MCP endpoint (add this as a custom connector): ${cfg.mcpUrl}`);
@@ -351,6 +355,7 @@ export async function createRemoteServer(opts: { env: Env; deps?: RemoteServerDe
     port,
     close: () =>
       (closing ??= (async () => {
+        await scheduler.stop();
         await mcpHandler.close().catch(() => {});
         await new Promise<void>((r) => {
           server.close(() => r());
