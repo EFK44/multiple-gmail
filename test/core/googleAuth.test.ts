@@ -124,7 +124,7 @@ function callbackUrl(authUrl: string, params: Record<string, string>): string {
 
 const stateOf = (authUrl: string) => new URL(authUrl).searchParams.get('state')!;
 
-async function seedConfig(accounts: Record<string, { email: string; addedAt: string }>): Promise<void> {
+async function seedConfig(accounts: Record<string, { email: string; addedAt: string; scheduleMode?: 'local' | 'gmail' }>): Promise<void> {
   await saveConfig({ port: 47110, language: 'en', defaultAccount: null, accounts });
 }
 
@@ -238,6 +238,14 @@ describe('startLoopbackAuth', () => {
     await expect(startLoopbackAuth('alpha', { id: 'alpha', deps: deps().deps })).rejects.toThrow(/An account named "alpha" already exists/);
     await expect(startLoopbackAuth('beta', { reconnect: true, deps: deps().deps })).rejects.toThrow(/No account "beta" to reconnect/);
     await expect(startLoopbackAuth('all', { deps: deps().deps })).rejects.toThrow(/reserved/);
+  });
+
+  it('reconnect keeps scheduleMode', async () => {
+    await seedConfig({ alpha: { email: 'you@example.com', addedAt: '2026-01-01T00:00:00.000Z', scheduleMode: 'gmail' } });
+    const ok = await startLoopbackAuth('alpha', { reconnect: true, deps: deps().deps });
+    await fetch(callbackUrl(ok.url, { state: stateOf(ok.url), code: 'code-1' }));
+    await ok.done;
+    expect((await loadConfig()).accounts.alpha.scheduleMode).toBe('gmail');
   });
 
   it('reconnect keeps addedAt and requires the same email', async () => {

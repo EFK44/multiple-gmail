@@ -327,7 +327,13 @@ function completeAuth(c: CompleteArgs): (code: string) => Promise<ConnectedAccou
       const finalName = current?.name ?? name;
       // Re-load right before saving: the token write above awaited, and another process may have changed the file.
       const fresh = await loadConfig();
-      fresh.accounts[a] = { name: finalName, email, addedAt: current?.addedAt ?? new Date().toISOString() };
+      fresh.accounts[a] = {
+        name: finalName,
+        email,
+        addedAt: current?.addedAt ?? new Date().toISOString(),
+        // Settings survive a reconnect.
+        ...(fresh.accounts[a]?.scheduleMode ? { scheduleMode: fresh.accounts[a].scheduleMode } : {}),
+      };
       await saveConfig(fresh);
       return { id: a, name: finalName, email };
     });
