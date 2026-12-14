@@ -1,7 +1,9 @@
 import { Readable } from 'node:stream';
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { scheduleModeOf } from '../../core/config.js';
 import { parseSendAt, scheduleJob } from '../../core/scheduler.js';
+import { scheduleDraftInGmail, scheduleNewInGmail } from '../../gmail/remoteSchedule.js';
 import type { GmailApi } from '../../gmail/client.js';
 import { loadAttachments, type AttachmentInput, type LoadedAttachment } from '../../gmail/attachments.js';
 import { addrOf, buildMime, buildRaw, replyHeaders, type RawOptions, type ReplyHeaders } from '../../gmail/compose.js';
@@ -61,6 +63,14 @@ const headerValue = (headers: { name?: string | null; value?: string | null }[] 
   const lower = name.toLowerCase();
   return headers?.find((h) => h.name?.toLowerCase() === lower)?.value ?? '';
 };
+
+const GMAIL_SCHEDULE_DOC =
+  'For accounts set to gmail scheduling, the email waits as a Gmail draft and is sent by Google even when this computer is off. ';
+
+// True when this account's scheduled emails wait in Gmail (sent by the mailbox's Apps Script), not on this PC.
+async function gmailScheduled(deps: Deps, accountId: string): Promise<boolean> {
+  return scheduleModeOf(await deps.loadConfig(), accountId) === 'gmail';
+}
 
 const SEND_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
 
@@ -157,6 +167,7 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
         'to/cc/bcc/subject/body/htmlBody; body is plain text (no Markdown), htmlBody is optional rich text. ' +
         'replyToMessageId or replyThreadId sends it as a reply in that thread (to answer a message, reply is simpler). ' +
         'Pass sendAt (ISO 8601 with timezone) to schedule sending for later. ' +
+        GMAIL_SCHEDULE_DOC +
         'Returns id, threadId, labelIds and viewUrl (or scheduled job details when sendAt is set).' + attDoc,
       inputSchema: z.object({
         account: accountParam,
@@ -189,6 +200,30 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
         if (when !== undefined) parseSendAt(when);
         const files = await filesOf(args);
         return oneAccount(deps, account, async ({ id, name, api, email }) => {
+          if (when !== undefined && (await gmailScheduled(deps, id))) {
+            const ctx = { accountId: id, account: name };
+            if (draftId) return { scheduled: true, ...(await scheduleDraftInGmail(api, ctx, draftId, when)) };
+            const { rh, threadId } = await threading(api, email, args.replyToMessageId, args.replyThreadId);
+            const job = await scheduleNewInGmail(
+              api,
+              ctx,
+              {
+                from: email,
+                to: args.to,
+                cc: args.cc,
+                bcc: args.bcc,
+                subject: args.subject ?? rh?.subject ?? '',
+                body: args.body,
+                htmlBody: args.htmlBody,
+                inReplyTo: rh?.inReplyTo || undefined,
+                references: rh?.references || undefined,
+                attachments: files,
+              },
+              threadId,
+              when,
+            );
+            return { scheduled: true, ...job, ...listed(files) };
+          }
           if (when !== undefined) {
             if (draftId) {
               const draft = (
@@ -288,6 +323,7 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
         'By default replies to the sender (or Reply-To). replyAll also includes the original From, To and Cc, ' +
         "minus this account's own address. Explicit to or cc replace the computed lists. body is plain text " +
         '(no Markdown); htmlBody is optional rich text. Pass sendAt (ISO 8601 with timezone) to schedule sending for later. ' +
+        GMAIL_SCHEDULE_DOC +
         'Returns id, threadId, labelIds and viewUrl (or scheduled job details when sendAt is set).' + attDoc,
       inputSchema: z.object({
         account: accountParam,
@@ -325,6 +361,27 @@ export function registerComposeTools(server: McpServer, deps: Deps, opts: { atta
             }
           }
           if (!to.length) throw friendly('No recipient found for this reply; pass to explicitly.');
+          if (args.sendAt !== undefined && (await gmailScheduled(deps, id))) {
+            const job = await scheduleNewInGmail(
+              api,
+              { accountId: id, account: name },
+              {
+                from: email,
+                to,
+                cc,
+                bcc: args.bcc,
+                subject: rh.subject,
+                body: args.body,
+                htmlBody: args.htmlBody,
+                inReplyTo: rh.inReplyTo || undefined,
+                references: rh.references || undefined,
+                attachments: files,
+              },
+              rh.threadId || undefined,
+              args.sendAt,
+            );
+            return { scheduled: true, ...job, ...listed(files) };
+          }
           if (args.sendAt !== undefined) {
             const job = await scheduleJob(
               {

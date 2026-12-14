@@ -6,7 +6,7 @@ import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppConfig } from '../../src/core/config.js';
 import { resetMasterKeyCacheForTests, useMasterKey } from '../../src/core/masterKey.js';
-import { processDueJobs } from '../../src/core/scheduler.js';
+import { listScheduledJobs, processDueJobs } from '../../src/core/scheduler.js';
 import type { GmailApi } from '../../src/gmail/client.js';
 import { buildMcpServer } from '../../src/mcp/buildServer.js';
 import { resolveAccounts } from '../../src/mcp/accountArg.js';
@@ -91,6 +91,7 @@ function fakeApi(alias: string) {
         list: vi.fn(async () => ({ data: { drafts: [{ id: 'd1', message: { id: 'dm1', threadId: 'DT' } }] } })),
         get: vi.fn(async () => ({ data: { id: 'd1', message: { id: 'dm1', threadId: 'DT', labelIds: ['DRAFT'] } } })),
         create: vi.fn(async (_p: unknown) => ({ data: { id: 'd2', message: { id: 'dm2', threadId: 'DT2' } } })),
+        update: vi.fn(async (_p: unknown) => ({ data: { id: 'd1', message: { id: 'dm3', threadId: 'DT' } } })),
         send: vi.fn(async () => ({ data: { id: 'sent2', threadId: 'DT', labelIds: ['SENT'] } })),
       },
       labels: {
@@ -106,9 +107,9 @@ let root: string;
 let apis: Record<string, Fake>;
 let client: Client;
 
-async function connect() {
+async function connect(config: AppConfig = cfg) {
   const server = buildMcpServer({
-    loadConfig: async () => cfg,
+    loadConfig: async () => config,
     getGmail: (async (alias: string) => {
       const api = apis[alias];
       if (!api) throw new Error('no fake for ' + alias);
@@ -698,5 +699,95 @@ describe('scheduled sending', () => {
     expect(r.isError).toBe(true);
     expect(text).toMatch(/future/i);
     expect(apis.alpha.users.messages.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('gmail-side scheduled sending', () => {
+  const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const gmailCfg: AppConfig = {
+    ...cfg,
+    accounts: { ...cfg.accounts, alpha: { ...cfg.accounts.alpha, scheduleMode: 'gmail' } },
+  };
+  const marked = (subject: string) =>
+    Buffer.from(`X-MG-Send-At: ${future}\r\nTo: bob@example.org\r\nSubject: ${subject}\r\n\r\nhi\r\n`, 'latin1');
+
+  beforeEach(async () => {
+    await client.close();
+    await connect(gmailCfg);
+  });
+
+  it('send_message with sendAt creates a marked Gmail draft and no local job', async () => {
+    const { r, data } = await call('send_message', {
+      account: 'alpha',
+      to: ['bob@example.org'],
+      subject: 'Later',
+      body: 'Hello later',
+      sendAt: future,
+    });
+    expect(r.isError).toBeFalsy();
+    expect(data).toMatchObject({ scheduled: true, mode: 'gmail', id: 'd2', draftId: 'd2', status: 'pending', sendAt: future });
+    expect(rawOf(apis.alpha.users.drafts.create)).toContain(`X-MG-Send-At: ${future}`);
+    expect(apis.alpha.users.messages.send).not.toHaveBeenCalled();
+    expect(await listScheduledJobs()).toEqual([]);
+  });
+
+  it('reply with sendAt creates a marked draft in the thread', async () => {
+    const { r, data } = await call('reply', { account: 'alpha', messageId: 'M1', body: 'Later reply', sendAt: future });
+    expect(r.isError).toBeFalsy();
+    expect(data!.mode).toBe('gmail');
+    const arg = apis.alpha.users.drafts.create.mock.calls[0][0] as { requestBody: { message: { threadId: string } } };
+    expect(arg.requestBody.message.threadId).toBe('T9');
+    expect(rawOf(apis.alpha.users.drafts.create)).toContain('X-MG-Send-At:');
+    expect(await listScheduledJobs()).toEqual([]);
+  });
+
+  it('send_message draftId with sendAt marks that draft', async () => {
+    apis.alpha.users.drafts.get.mockImplementation((async (p: { format?: string }) =>
+      p.format === 'raw'
+        ? { data: { id: 'd1', message: { id: 'dm1', threadId: 'DT', raw: Buffer.from('Subject: x\r\n\r\nhi').toString('base64url') } } }
+        : { data: { id: 'd1', message: { id: 'dm3', threadId: 'DT', payload: { headers: hdrs({ 'X-MG-Send-At': future, Subject: 'x' }) } } } }) as never);
+    const { r, data } = await call('send_message', { account: 'alpha', draftId: 'd1', sendAt: future });
+    expect(r.isError).toBeFalsy();
+    expect(data).toMatchObject({ scheduled: true, mode: 'gmail', id: 'd1' });
+    const upd = apis.alpha.users.drafts.update.mock.calls[0][0] as { id: string; requestBody: { message: { raw: string } } };
+    expect(upd.id).toBe('d1');
+    expect(Buffer.from(upd.requestBody.message.raw, 'base64url').toString()).toContain('X-MG-Send-At:');
+    expect(apis.alpha.users.drafts.send).not.toHaveBeenCalled();
+  });
+
+  it('list all merges gmail drafts and local jobs', async () => {
+    apis.alpha.users.drafts.get.mockImplementation((async () => ({
+      data: { id: 'd1', message: { id: 'dm1', threadId: 'DT', labelIds: ['DRAFT'], payload: { headers: hdrs({ 'X-MG-Send-At': future, To: 'bob@example.org', Subject: 'G' }) } } },
+    })) as never);
+    const local = await call('send_message', { account: 'beta', to: ['x@example.org'], subject: 'L', body: 'b', sendAt: future });
+    expect(local.data!.mode).toBeUndefined();
+    const { data } = await call('list_scheduled_messages', { account: 'all' });
+    const ids = (data!.messages as { id: string }[]).map((m) => m.id).sort();
+    expect(ids).toEqual([local.data!.id, 'd1'].sort());
+    const one = await call('list_scheduled_messages', { account: 'alpha' });
+    expect(one.data!.messages.map((m: { id: string }) => m.id)).toEqual(['d1']);
+  });
+
+  it('reschedule and cancel route draft ids to Gmail', async () => {
+    apis.alpha.users.drafts.get.mockImplementation((async (p: { format?: string }) =>
+      p.format === 'raw'
+        ? { data: { id: 'd1', message: { id: 'dm1', threadId: 'DT', raw: marked('G').toString('base64url') } } }
+        : { data: { id: 'd1', message: { id: 'dm1', threadId: 'DT', payload: { headers: hdrs({ 'X-MG-Send-At': future, Subject: 'G' }) } } } }) as never);
+    const later = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const moved = await call('reschedule_message', { account: 'alpha', id: 'd1', sendAt: later });
+    expect(moved.r.isError).toBeFalsy();
+    expect(moved.data).toMatchObject({ rescheduled: true, id: 'd1', sendAt: later });
+    const c = await call('cancel_scheduled_message', { account: 'alpha', id: 'd1' });
+    expect(c.r.isError).toBeFalsy();
+    expect(c.data).toMatchObject({ cancelled: true, status: 'cancelled' });
+    const last = apis.alpha.users.drafts.update.mock.calls.at(-1)![0] as { requestBody: { message: { raw: string } } };
+    expect(Buffer.from(last.requestBody.message.raw, 'base64url').toString()).not.toContain('X-MG-Send-At');
+  });
+
+  it('a local job id on a gmail account still goes to the local store', async () => {
+    const { r, text } = await call('cancel_scheduled_message', { account: 'alpha', id: 'sched_aaaaaaaaaaaa' });
+    expect(r.isError).toBe(true);
+    expect(text).toContain('Scheduled message "sched_aaaaaaaaaaaa" not found.');
+    expect(apis.alpha.users.drafts.get).not.toHaveBeenCalled();
   });
 });
