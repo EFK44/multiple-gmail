@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { removeAccount, renameAccount } from '../core/accounts.js';
-import { accountNames, findAccount, getAccount, loadConfig, NameError, sameName, validateName } from '../core/config.js';
+import { accountNames, findAccount, getAccount, loadConfig, NameError, sameName, updateConfig, validateName } from '../core/config.js';
 import { AccountError, AuthFlowError, startLoopbackAuth } from '../core/googleAuth.js';
 import { loadClient } from '../core/secrets.js';
 import { openUrl } from '../core/openUrl.js';
@@ -45,6 +45,7 @@ const USAGE = `Usage: multiple-gmail [command]
   scheduled cancel ID                 cancel a pending scheduled email
   scheduled run                       send all due scheduled emails once
   scheduled worker                    run background scheduler until queue is empty
+  scheduled mode NAME local|gmail     schedule on this PC (local) or in Gmail via Apps Script
   autostart [on|off|status]           start multiple-gmail at login
   gen-key                             print a new MULTIPLE_GMAIL_MASTER_KEY
   hash-password                       print an ADMIN_PASSWORD_HASH for serve --remote
@@ -313,6 +314,25 @@ async function scheduledCmd(args: string[], io: CliIo): Promise<number> {
     }
     const job = await cancelScheduledJob(rest[0]);
     io.log(`Cancelled ${job.id}.`);
+    return EXIT_OK;
+  }
+  if (sub === 'mode') {
+    const [name, mode] = rest;
+    if (!name || (mode !== 'local' && mode !== 'gmail')) {
+      io.error('Usage: scheduled mode NAME local|gmail');
+      return EXIT_USER_ERROR;
+    }
+    const label = await updateConfig((cfg) => {
+      const id = findAccount(cfg, name);
+      if (!id) return null;
+      cfg.accounts[id].scheduleMode = mode;
+      return cfg.accounts[id].name;
+    });
+    if (label === null) {
+      io.error(`Unknown account "${name}".`);
+      return EXIT_USER_ERROR;
+    }
+    io.log(`${label}: scheduling via ${mode}`);
     return EXIT_OK;
   }
   if (sub === 'run') {

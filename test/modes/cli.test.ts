@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli, type CliIo } from '../../src/modes/cli.js';
-import { saveConfig } from '../../src/core/config.js';
+import { loadConfig, saveConfig } from '../../src/core/config.js';
 import { resetMasterKeyCacheForTests, useMasterKey } from '../../src/core/masterKey.js';
 import { scheduleJob } from '../../src/core/scheduler.js';
 import { restoreTestHome } from '../setup.js';
@@ -245,5 +245,19 @@ describe('cli free-form names', () => {
     } finally {
       resetMasterKeyCacheForTests();
     }
+  });
+  it('scheduled mode sets an account to gmail scheduling', async () => {
+    await saveConfig({ port: 47110, language: 'en', defaultAccount: null, accounts: { alpha: { name: 'alpha', email: 'a@example.com', addedAt: '2026-01-01T00:00:00.000Z' } } });
+    const o = io();
+    expect(await runCli(['scheduled', 'mode', 'alpha', 'gmail'], o)).toBe(0);
+    expect(o.out.join('\n')).toContain('alpha: scheduling via gmail');
+    expect((await loadConfig()).accounts.alpha.scheduleMode).toBe('gmail');
+  });
+
+  it('scheduled mode rejects a bad mode', async () => {
+    await saveConfig({ port: 47110, language: 'en', defaultAccount: null, accounts: { alpha: { name: 'alpha', email: 'a@example.com', addedAt: '2026-01-01T00:00:00.000Z' } } });
+    const o = io();
+    expect(await runCli(['scheduled', 'mode', 'alpha', 'cloud'], o)).toBe(1);
+    expect(o.err.join('\n')).toContain('Usage: scheduled mode NAME local|gmail');
   });
 });

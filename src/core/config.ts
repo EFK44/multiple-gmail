@@ -8,7 +8,15 @@ import { ensureSecureDir } from './secureDir.js';
 
 // Accounts are keyed by an internal stable id (token file name, caches, API paths); `name` is the free-form display
 // name. Configs written before names existed have no `name`: the key (the old alias) becomes the name.
-const AccountEntrySchema = z.object({ name: z.string().optional(), email: z.string(), addedAt: z.string() });
+// scheduleMode "gmail": scheduled emails wait as marked Gmail drafts that an Apps Script in the mailbox sends.
+const ScheduleModeSchema = z.enum(['local', 'gmail']);
+export type ScheduleMode = z.infer<typeof ScheduleModeSchema>;
+const AccountEntrySchema = z.object({
+  name: z.string().optional(),
+  email: z.string(),
+  addedAt: z.string(),
+  scheduleMode: ScheduleModeSchema.optional(),
+});
 
 const AppConfigSchema = z.object({
   port: z.number().int().min(1).max(65535),
@@ -18,7 +26,7 @@ const AppConfigSchema = z.object({
   accounts: z.record(z.string(), AccountEntrySchema),
 });
 
-export type AccountEntry = { name: string; email: string; addedAt: string };
+export type AccountEntry = { name: string; email: string; addedAt: string; scheduleMode?: ScheduleMode };
 export type AppConfig = Omit<z.infer<typeof AppConfigSchema>, 'accounts'> & { accounts: Record<string, AccountEntry> };
 // What saveConfig accepts: `name` may be left out (it defaults to the id).
 export type AppConfigInput = z.input<typeof AppConfigSchema>;
@@ -32,7 +40,12 @@ function withNames(c: z.infer<typeof AppConfigSchema>): { config: AppConfig; mig
   const accounts: Record<string, AccountEntry> = {};
   for (const [id, a] of Object.entries(c.accounts)) {
     if (a.name === undefined) migrated = true;
-    accounts[id] = { name: a.name ?? id, email: a.email, addedAt: a.addedAt };
+    accounts[id] = {
+      name: a.name ?? id,
+      email: a.email,
+      addedAt: a.addedAt,
+      ...(a.scheduleMode ? { scheduleMode: a.scheduleMode } : {}),
+    };
   }
   return { config: { ...c, accounts }, migrated };
 }
@@ -185,6 +198,10 @@ export function findAccount(cfg: AppConfig, ref: string): string | undefined {
 // Own-property lookup by id (never the prototype).
 export function getAccount(cfg: AppConfig, id: string): AccountEntry | undefined {
   return Object.hasOwn(cfg.accounts, id) ? cfg.accounts[id] : undefined;
+}
+
+export function scheduleModeOf(cfg: AppConfig, accountId: string): ScheduleMode {
+  return getAccount(cfg, accountId)?.scheduleMode ?? 'local';
 }
 
 export function accountNames(cfg: AppConfig): string[] {
