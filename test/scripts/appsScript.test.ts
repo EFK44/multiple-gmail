@@ -6,13 +6,13 @@ import { describe, expect, it } from 'vitest';
 const SOURCE = readFileSync(join(__dirname, '../../scripts/apps-script/scheduled-send.gs'), 'utf8');
 
 type Draft = { msgId: string; threadId: string; mime: string; labelIds: string[] };
-type Opts = { now?: number; rawAsString?: boolean; failSend?: boolean; lock?: boolean };
+type Opts = { now?: number; rawAsString?: boolean; failSend?: boolean; lock?: boolean; cacheDropsEmpty?: boolean; meta?: Record<string, string> };
 
 const toSigned = (s: string) => [...Buffer.from(s, 'latin1')].map((b) => (b > 127 ? b - 256 : b));
 const fromBytes = (a: number[]) => Buffer.from(a.map((b) => b & 255)).toString('latin1');
 
 function env(drafts: Record<string, Draft>, o: Opts = {}) {
-  const calls = { gets: [] as string[], sent: [] as { id: string; mime: string }[], modify: [] as unknown[], any: 0 };
+  const calls = { gets: [] as string[], sent: [] as { id: string; mime: string }[], modify: [] as unknown[], any: 0, setProp: 0, media: 0 };
   let n = 100;
   const labels: { id: string; name: string }[] = [];
   const store = new Map<string, string>();
@@ -45,12 +45,14 @@ function env(drafts: Record<string, Draft>, o: Opts = {}) {
               message: { ...base, raw: o.rawAsString ? Buffer.from(d.mime, 'latin1').toString('base64url') : toSigned(d.mime) },
             };
           }
-          return { id, message: { ...base, payload: { headers: headers(d.mime) } } };
+          const metaMime = o.meta?.[id] ? d.mime.replace(/X-MG-Send-At: [^\r]*/, `X-MG-Send-At: ${o.meta[id]}`) : d.mime;
+          return { id, message: { ...base, payload: { headers: headers(metaMime) } } };
         },
-        update: (res: { message: { raw: string; threadId?: string } }, _u: string, id: string) => {
+        update: (res: { message: { raw?: string; threadId?: string } }, _u: string, id: string, media?: { bytes: number[] }) => {
           calls.any++;
           const d = drafts[id];
-          d.mime = Buffer.from(res.message.raw, 'base64url').toString('latin1');
+          if (media) calls.media++;
+          d.mime = media ? fromBytes(media.bytes) : Buffer.from(res.message.raw!, 'base64url').toString('latin1');
           d.msgId = `m${++n}`;
           d.labelIds = ['DRAFT'];
           return { id, message: { id: d.msgId, threadId: d.threadId } };
@@ -96,19 +98,29 @@ function env(drafts: Record<string, Draft>, o: Opts = {}) {
     Gmail,
     LockService: { getScriptLock: () => ({ tryLock: () => o.lock !== false, releaseLock: () => {} }) },
     CacheService: {
-      getScriptCache: () => ({
-        get: (k: string) => store.get(k) ?? null,
-        put: (k: string, v: string) => void store.set(k, v),
-      }),
+      getScriptCache: () => {
+        const put = (k: string, v: string) => {
+          if (!(o.cacheDropsEmpty && v === '')) store.set(k, v);
+        };
+        return {
+          get: (k: string) => store.get(k) ?? null,
+          getAll: (ks: string[]) => Object.fromEntries(ks.filter((k) => store.has(k)).map((k) => [k, store.get(k)])),
+          put,
+          putAll: (vals: Record<string, string>) => Object.entries(vals).forEach(([k, v]) => put(k, v)),
+        };
+      },
     },
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: (k: string) => props.get(k) ?? null,
-        setProperty: (k: string, v: string) => void props.set(k, v),
+        setProperty: (k: string, v: string) => {
+          calls.setProp++;
+          props.set(k, v);
+        },
       }),
     },
     Utilities: {
-      newBlob: (bytes: number[]) => ({ getDataAsString: () => fromBytes(bytes) }),
+      newBlob: (bytes: number[]) => ({ bytes, getBytes: () => bytes, getDataAsString: () => fromBytes(bytes) }),
       base64DecodeWebSafe: (s: string) => toSigned(Buffer.from(s, 'base64url').toString('latin1')),
       base64EncodeWebSafe: (bytes: number[]) => Buffer.from(bytes.map((b) => b & 255)).toString('base64url'),
     },
@@ -210,5 +222,29 @@ describe('tick', () => {
     const { ctx, calls } = env({ due: { msgId: 'm2', threadId: 'T2', mime: mime(DUE), labelIds: ['DRAFT'] } }, { lock: false });
     ctx.tick();
     expect(calls.any).toBe(0);
+  });
+
+  it('does not re-read unscheduled drafts even if the cache drops empty values, and leaves properties alone', () => {
+    const { ctx, calls } = env({ plain: { msgId: 'm1', threadId: 'T1', mime: mime(), labelIds: ['DRAFT'] } }, { cacheDropsEmpty: true });
+    ctx.tick();
+    const n = calls.gets.length;
+    ctx.tick();
+    expect(calls.gets.length).toBe(n);
+    expect(calls.setProp).toBe(0);
+  });
+
+  it('sends large drafts through a media upload', () => {
+    const e = env({ due: { msgId: 'm2', threadId: 'T2', mime: mime(DUE), labelIds: ['DRAFT'] } });
+    vm.runInContext('MG_MEDIA_BYTES = 10;', e.ctx as unknown as vm.Context);
+    e.ctx.tick();
+    expect(e.calls.media).toBe(1);
+    expect(e.calls.sent[0].mime).toBe(mime());
+  });
+
+  it('re-checks the time on the fresh draft before sending', () => {
+    // Metadata (read earlier) says due, but the draft was rescheduled to later meanwhile.
+    const { ctx, calls } = env({ due: { msgId: 'm2', threadId: 'T2', mime: mime(LATER), labelIds: ['DRAFT'] } }, { meta: { due: DUE } });
+    ctx.tick();
+    expect(calls.sent).toEqual([]);
   });
 });

@@ -17,6 +17,10 @@ var MG_SENT_LABEL = 'Planlı/Gönderildi';
 var MG_FAILED_LABEL = 'Planlı/Hata';
 var MG_MAX_DRAFTS = 500;
 var MG_CACHE_SECONDS = 21600;
+// Drafts bigger than this go up as a media upload: the JSON body of an API call has a smaller limit.
+var MG_MEDIA_BYTES = 4 * 1024 * 1024;
+// Cached value for "this draft has no send time" (the cache may not keep empty strings).
+var MG_NONE = '-';
 var MG_HEADER_RE = /^x-mg-send-at:[ \t]*(.*)$/i;
 
 // ---------- MIME helpers (strings hold one byte per character) ----------
@@ -61,18 +65,36 @@ function mgIsDue(iso, nowMs) {
   return !isNaN(t) && t <= nowMs;
 }
 
-function mgRawToString(raw) {
-  var bytes = typeof raw === 'string' ? Utilities.base64DecodeWebSafe(raw) : raw;
-  return Utilities.newBlob(bytes).getDataAsString('ISO-8859-1');
+function mgRawBytes(raw) {
+  return typeof raw === 'string' ? Utilities.base64DecodeWebSafe(raw) : raw;
 }
 
-function mgEncode(str) {
+function mgToBytes(str) {
   var bytes = [];
   for (var i = 0; i < str.length; i++) {
     var c = str.charCodeAt(i) & 255;
     bytes.push(c > 127 ? c - 256 : c);
   }
-  return Utilities.base64EncodeWebSafe(bytes);
+  return bytes;
+}
+
+// Byte offset just after the header block (the first empty line), or the full length.
+function mgHeadEnd(bytes) {
+  for (var i = 0; i + 1 < bytes.length; i++) {
+    if (bytes[i] === 10 && bytes[i + 1] === 10) return i + 1;
+    if (bytes[i] === 10 && bytes[i + 1] === 13 && bytes[i + 2] === 10) return i + 1;
+  }
+  return bytes.length;
+}
+
+// Only the header block is turned into a string, so large attachments stay byte arrays.
+function mgHead(bytes) {
+  return Utilities.newBlob(bytes.slice(0, mgHeadEnd(bytes))).getDataAsString('ISO-8859-1');
+}
+
+function mgStripBytes(bytes) {
+  var end = mgHeadEnd(bytes);
+  return mgToBytes(mgStripSendAt(mgHead(bytes))).concat(bytes.slice(end));
 }
 
 function mgHeaderValue(headers) {
@@ -113,30 +135,61 @@ function mgListDrafts() {
   return out;
 }
 
-// The draft's send time ('' when none), cached per draft message: a changed draft gets a new message id.
-function mgSendAtOf(cache, draft) {
-  var key = 'mg:' + draft.id + ':' + (draft.message && draft.message.id);
-  var cached = cache.get(key);
-  if (cached !== null) return cached;
-  var full = Gmail.Users.Drafts.get('me', draft.id, { format: 'metadata' });
-  var value = mgHeaderValue(full.message && full.message.payload && full.message.payload.headers);
-  cache.put(key, value, MG_CACHE_SECONDS);
-  return value;
+function mgCacheKey(draft) {
+  return 'mg:' + draft.id + ':' + (draft.message && draft.message.id);
+}
+
+// Send times ('' when none) for the drafts, keyed by draft id. Cached per draft message (a changed draft gets a new
+// message id), read and written in one call each, so a quiet minute costs one list call and one cache call.
+function mgSendTimes(cache, drafts) {
+  var keys = drafts.map(mgCacheKey);
+  var cached = keys.length ? cache.getAll(keys) || {} : {};
+  var fresh = {};
+  var out = {};
+  var dirty = false;
+  for (var i = 0; i < drafts.length; i++) {
+    var hit = cached[keys[i]];
+    if (hit !== undefined && hit !== null) {
+      out[drafts[i].id] = hit === MG_NONE ? '' : hit;
+      continue;
+    }
+    var full = Gmail.Users.Drafts.get('me', drafts[i].id, { format: 'metadata' });
+    var value = mgHeaderValue(full.message && full.message.payload && full.message.payload.headers);
+    out[drafts[i].id] = value;
+    fresh[keys[i]] = value || MG_NONE;
+    dirty = true;
+  }
+  if (dirty) cache.putAll(fresh, MG_CACHE_SECONDS);
+  return out;
+}
+
+function mgPut(id, bytes, threadId) {
+  if (bytes.length > MG_MEDIA_BYTES) {
+    return Gmail.Users.Drafts.update(
+      { id: id, message: { threadId: threadId } },
+      'me',
+      id,
+      Utilities.newBlob(bytes, 'message/rfc822')
+    );
+  }
+  return Gmail.Users.Drafts.update(
+    { id: id, message: { raw: Utilities.base64EncodeWebSafe(bytes), threadId: threadId } },
+    'me',
+    id
+  );
 }
 
 // Sends one due draft. Returns the draft message id to remember as failed, or null.
 function mgSendOne(id) {
   var d = Gmail.Users.Drafts.get('me', id, { format: 'raw' });
-  var original = mgRawToString(d.message.raw);
+  var original = mgRawBytes(d.message.raw);
   var threadId = d.message.threadId;
-  if (mgReadSendAt(original) === null) return null;
+  // Check the time again on the fresh draft: it may have been rescheduled since the list was read.
+  var at = mgReadSendAt(mgHead(original));
+  if (at === null || !mgIsDue(at, Date.now())) return null;
   var stripped = false;
   try {
-    Gmail.Users.Drafts.update(
-      { id: id, message: { raw: mgEncode(mgStripSendAt(original)), threadId: threadId } },
-      'me',
-      id
-    );
+    mgPut(id, mgStripBytes(original), threadId);
     stripped = true;
     var sent = Gmail.Users.Drafts.send({ id: id }, 'me');
     try {
@@ -150,8 +203,7 @@ function mgSendOne(id) {
     var msgId = d.message.id;
     if (stripped) {
       try {
-        var restored = Gmail.Users.Drafts.update({ id: id, message: { raw: mgEncode(original), threadId: threadId } }, 'me', id);
-        msgId = restored.message.id;
+        msgId = mgPut(id, original, threadId).message.id;
       } catch (e2) {
         console.error('multiple-gmail: could not restore the send time on draft ' + id + ': ' + e2);
       }
@@ -168,23 +220,28 @@ function mgSendOne(id) {
 function mgRun() {
   var cache = CacheService.getScriptCache();
   var props = PropertiesService.getScriptProperties();
-  var failed = JSON.parse(props.getProperty('mg_failed') || '{}');
+  var before = props.getProperty('mg_failed') || '{}';
+  var failed = JSON.parse(before);
   var stillFailed = {};
   var now = Date.now();
   var drafts = mgListDrafts();
-  for (var i = 0; i < drafts.length; i++) {
-    var d = drafts[i];
+  var pending = drafts.filter(function (d) {
     var msgId = d.message && d.message.id;
     if (failed[d.id] && failed[d.id] === msgId) {
       stillFailed[d.id] = msgId;
-      continue;
+      return false;
     }
-    var sendAt = mgSendAtOf(cache, d);
+    return true;
+  });
+  var times = mgSendTimes(cache, pending);
+  for (var i = 0; i < pending.length; i++) {
+    var sendAt = times[pending[i].id];
     if (!sendAt || !mgIsDue(sendAt, now)) continue;
-    var failedMsg = mgSendOne(d.id);
-    if (failedMsg) stillFailed[d.id] = failedMsg;
+    var failedMsg = mgSendOne(pending[i].id);
+    if (failedMsg) stillFailed[pending[i].id] = failedMsg;
   }
-  props.setProperty('mg_failed', JSON.stringify(stillFailed));
+  var after = JSON.stringify(stillFailed);
+  if (after !== before) props.setProperty('mg_failed', after);
 }
 
 // ---------- entry points ----------
@@ -211,11 +268,11 @@ function installTrigger() {
 }
 
 function selfTest() {
-  var cache = CacheService.getScriptCache();
   var drafts = mgListDrafts();
+  var times = mgSendTimes(CacheService.getScriptCache(), drafts);
   var found = 0;
   for (var i = 0; i < drafts.length; i++) {
-    var sendAt = mgSendAtOf(cache, drafts[i]);
+    var sendAt = times[drafts[i].id];
     if (sendAt) {
       found++;
       console.log('scheduled draft ' + drafts[i].id + ' at ' + sendAt);
