@@ -97,6 +97,8 @@ export type ScheduledJobSummary = {
   viewUrl?: string;
   lastError?: string;
   cancelledAt?: string;
+  // "gmail": the message waits as a marked Gmail draft (id is the draft id). Absent for local jobs.
+  mode?: 'local' | 'gmail';
 };
 
 export type SchedulerDeps = {

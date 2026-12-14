@@ -12,7 +12,7 @@ export type GmailApi = {
     getProfile: gmail_v1.Resource$Users['getProfile'];
     threads: Pick<gmail_v1.Resource$Users$Threads, 'list' | 'get' | 'modify'>;
     messages: Pick<gmail_v1.Resource$Users$Messages, 'get' | 'send'>;
-    drafts: Pick<gmail_v1.Resource$Users$Drafts, 'list' | 'get' | 'create' | 'send'>;
+    drafts: Pick<gmail_v1.Resource$Users$Drafts, 'list' | 'get' | 'create' | 'update' | 'send'>;
     labels: Pick<gmail_v1.Resource$Users$Labels, 'list'>;
   };
 };

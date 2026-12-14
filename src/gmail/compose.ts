@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import type { LoadedAttachment } from './attachments.js';
 import type { GmailApi } from './client.js';
@@ -39,6 +40,19 @@ export async function buildMime(o: RawOptions): Promise<Buffer> {
 // Base64url MIME for Gmail's `raw` field.
 export async function buildRaw(o: RawOptions): Promise<string> {
   return (await buildMime(o)).toString('base64url');
+}
+
+// Above this size a MIME message goes up as a media upload: the JSON body of the API call has a smaller limit.
+export const MEDIA_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+export type OutgoingMessage = { message: { raw?: string; threadId?: string }; media?: { mimeType: string; body: Readable } };
+
+export function outgoingFromMime(mime: Buffer, threadId?: string): OutgoingMessage {
+  const t = threadId ? { threadId } : {};
+  if (mime.length > MEDIA_UPLOAD_BYTES) {
+    return { message: t, media: { mimeType: 'message/rfc822', body: Readable.from([mime]) } };
+  }
+  return { message: { raw: mime.toString('base64url'), ...t } };
 }
 
 export type ReplyHeaders = {
