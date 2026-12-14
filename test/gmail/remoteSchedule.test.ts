@@ -210,6 +210,18 @@ describe('gmail-side scheduling', () => {
     expect(await listGmailScheduled(api, ctx, 'sent')).toEqual([]);
   });
 
+  it('reports a draft still waiting well past its time as failed', async () => {
+    const past = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const recent = new Date(Date.now() - 60 * 1000).toISOString();
+    const { api } = fakeApi({
+      old: { mime: withSendAtHeader(await sample(), past), threadId: 'T1', labelIds: ['DRAFT'], msgId: 'mo' },
+      now: { mime: withSendAtHeader(await sample(), recent), threadId: 'T2', labelIds: ['DRAFT'], msgId: 'mn' },
+    });
+    const all = await listGmailScheduled(api, ctx, 'all');
+    expect(all.find((x) => x.id === 'old')).toMatchObject({ status: 'failed', lastError: expect.stringMatching(/Apps Script/) });
+    expect(all.find((x) => x.id === 'now')!.status).toBe('pending');
+  });
+
   it('reschedule rewrites the time; cancel strips the header and keeps the draft', async () => {
     const plain = await sample();
     const { api, drafts } = fakeApi({

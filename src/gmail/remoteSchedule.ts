@@ -13,6 +13,11 @@ export const FAILED_LABEL = 'Planlı/Hata';
 export const SENT_LABEL = 'Planlı/Gönderildi';
 
 const MAX_LISTED_DRAFTS = 500;
+// The script runs every minute; a draft still waiting this long after its time was not sent.
+const OVERDUE_MS = 5 * 60 * 1000;
+const OVERDUE_ERROR =
+  'Not sent at the scheduled time. Check the Apps Script in this Gmail account (label Planlı/Hata, Executions log), ' +
+  'then reschedule or cancel this message.';
 const HEADER_RE = /^x-mg-send-at:[ \t]*(.*)$/i;
 
 export type RemoteCtx = { accountId: string; account: string };
@@ -111,7 +116,9 @@ async function summarize(
   const cc = parseAddressList(headerValue(hs, 'Cc'));
   const bcc = parseAddressList(headerValue(hs, 'Bcc'));
   const threadId = d.message?.threadId ?? undefined;
-  const failed = !!failedId && (d.message?.labelIds ?? []).includes(failedId);
+  const labelled = !!failedId && (d.message?.labelIds ?? []).includes(failedId);
+  const overdue = Date.parse(header) < Date.now() - OVERDUE_MS;
+  const failed = labelled || overdue;
   return {
     id: draftId,
     accountId: ctx.accountId,
@@ -126,6 +133,7 @@ async function summarize(
     draftId,
     ...(threadId ? { threadId } : {}),
     attempts: 0,
+    ...(failed ? { lastError: OVERDUE_ERROR } : {}),
     mode: 'gmail',
   };
 }
